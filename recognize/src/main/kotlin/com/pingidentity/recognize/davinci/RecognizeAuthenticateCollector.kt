@@ -8,7 +8,6 @@
 package com.pingidentity.recognize.davinci
 
 import com.pingidentity.recognize.Recognize
-import com.pingidentity.recognize.RecognizeException
 import io.keyless.sdk.biom.liveness.LivenessSettings
 import io.keyless.sdk.configurations.ClientStateType
 import io.keyless.sdk.configurations.OperationInfo
@@ -16,18 +15,16 @@ import io.keyless.sdk.configurations.PresentationStyle
 import io.keyless.sdk.configurations.SetupConfig
 import io.keyless.sdk.configurations.auth.BiomAuthConfig
 import io.keyless.sdk.core.actions.model.JwtSigningInfo
-import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlin.coroutines.coroutineContext
 
 /**
  * DaVinci [com.pingidentity.davinci.plugin.Collector] for the Recognize **authentication** operation.
  *
- * Returned by [RecognizeCollector] when the server JSON contains `operationType = "AUTHENTICATE"`.
+ * Returned by [RecognizeCollector] when the server JSON contains `action = "AUTHENTICATE"`.
  * Chains [Recognize.setup] → [Recognize.authenticate] and populates [payload] with a flat
  * [JsonObject] on both success and failure so the server always receives a response in
  * `formData.{key}`.
@@ -155,30 +152,21 @@ class RecognizeAuthenticateCollector : AbstractRecognizeCollector() {
                         Result.success(payload)
                     },
                     onFailure = { error ->
-                        val ex = error as RecognizeException
-                        result = buildJsonObject {
+                        completeFailure(error) {
                             put("signedJwt", "")
                             put("clientState", "")
                             put("recognizeId", "")
                             put("devicePublicSigningKey", "")
-                            put("clientError", ex.message)
-                            put("clientErrorCode", ex.code.toString())
                         }
-                        Result.failure(ex)
                     },
                 )
         } catch (e: Exception) {
-            coroutineContext.ensureActive()
-            // TODO: DaVinci error mapping not yet implemented
-            result = buildJsonObject {
+            completeFailure(e) {
                 put("signedJwt", "")
                 put("clientState", "")
                 put("recognizeId", "")
                 put("devicePublicSigningKey", "")
-                put("clientError", e.message ?: "UNKNOWN_ERROR")
-                put("clientErrorCode", "")
             }
-            Result.failure(e)
         }
     }
 }

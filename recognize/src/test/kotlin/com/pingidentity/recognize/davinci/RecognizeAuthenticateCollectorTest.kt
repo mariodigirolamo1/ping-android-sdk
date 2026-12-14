@@ -11,10 +11,12 @@ import com.pingidentity.recognize.Recognize
 import com.pingidentity.recognize.RecognizeException
 import io.keyless.sdk.errorshandling.AuthenticationSuccess
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -24,9 +26,11 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -118,10 +122,12 @@ class RecognizeAuthenticateCollectorTest {
     // ── Payload lifecycle ────────────────────────────────────────────────────────
 
     @Test
-    fun `payload returns null before collect`() {
-        val input = authInput()
-        val collector = RecognizeAuthenticateCollector().apply { init(input) }
+    fun `payload and actionKey return null before collect`() {
+        val collector = RecognizeAuthenticateCollector().apply { init(authInput()) }
+
         assertNull(collector.payload())
+        assertNull(collector.actionKey)
+        assertEquals("action", collector.eventType())
     }
 
     // ── Success path ─────────────────────────────────────────────────────────────
@@ -133,14 +139,23 @@ class RecognizeAuthenticateCollectorTest {
 
         val result = collector.collect()
 
-        assertTrue(result.isSuccess)
         val payload = assertNotNull(collector.payload())
+        assertSame(payload, result.getOrThrow())
+        assertEquals(
+            setOf(
+                "signedJwt", "clientState", "recognizeId", "devicePublicSigningKey",
+                "clientError", "clientErrorCode",
+            ),
+            payload.keys,
+        )
         assertEquals("signed-jwt", payload["signedJwt"]?.jsonPrimitive?.content)
         assertEquals("client-state", payload["clientState"]?.jsonPrimitive?.content)
         assertEquals("", payload["recognizeId"]?.jsonPrimitive?.content)
         assertEquals("", payload["devicePublicSigningKey"]?.jsonPrimitive?.content)
         assertEquals("", payload["clientError"]?.jsonPrimitive?.content)
         assertEquals("", payload["clientErrorCode"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
     }
 
     // ── Failure paths ────────────────────────────────────────────────────────────
@@ -185,6 +200,9 @@ class RecognizeAuthenticateCollectorTest {
         assertEquals("", payload["clientState"]?.jsonPrimitive?.content)
         assertEquals("", payload["recognizeId"]?.jsonPrimitive?.content)
         assertEquals("", payload["devicePublicSigningKey"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
+        coVerify(exactly = 0) { Recognize.authenticate(any()) }
     }
 
     @Test
@@ -209,6 +227,91 @@ class RecognizeAuthenticateCollectorTest {
         val payload = assertNotNull(collector.payload())
         assertEquals("liveness failed", payload["clientError"]?.jsonPrimitive?.content)
         assertEquals("4002", payload["clientErrorCode"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `native user cancellation remains a reportable 1005 result`() = runTest {
+        val error = RecognizeException(
+            code = 1005,
+            name = "SDK_USER_CANCELLED",
+            message = "user cancelled",
+            sdkCode = 30003,
+            debuggingInfo = emptyMap(),
+        )
+        coEvery { Recognize.authenticate(any()) } returns Result.failure(error)
+        val collector = RecognizeAuthenticateCollector().apply { init(authInput()) }
+
+        val result = collector.collect()
+
+        assertTrue(result.isFailure)
+        assertSame(error, result.exceptionOrNull())
+        val payload = assertNotNull(collector.payload())
+        assertEquals("user cancelled", payload["clientError"]?.jsonPrimitive?.content)
+        assertEquals("1005", payload["clientErrorCode"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
+    }
+
+    @Test
+    fun `thrown arbitrary failure maps to SDK_ERROR with readiness`() = runTest {
+        coEvery { Recognize.authenticate(any()) } throws IllegalStateException("auth exploded")
+        val collector = RecognizeAuthenticateCollector().apply { init(authInput()) }
+
+        val result = collector.collect()
+
+        assertTrue(result.isFailure)
+        val error = assertIs<RecognizeException>(result.exceptionOrNull())
+        assertEquals(1000, error.code)
+        assertEquals("SDK_ERROR", error.name)
+        val payload = assertNotNull(collector.payload())
+        assertTrue(payload.isNotEmpty())
+        assertEquals("auth exploded", payload["clientError"]?.jsonPrimitive?.content)
+        assertEquals("1000", payload["clientErrorCode"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
+    }
+
+    @Test
+    fun `Result failure with arbitrary failure maps to SDK_ERROR with fallback message`() = runTest {
+        coEvery { Recognize.authenticate(any()) } returns Result.failure(IllegalArgumentException())
+        val collector = RecognizeAuthenticateCollector().apply { init(authInput()) }
+
+        val result = collector.collect()
+
+        assertTrue(result.isFailure)
+        val error = assertIs<RecognizeException>(result.exceptionOrNull())
+        assertEquals(1000, error.code)
+        val payload = assertNotNull(collector.payload())
+        assertEquals("UNKNOWN_ERROR", payload["clientError"]?.jsonPrimitive?.content)
+        assertEquals("1000", payload["clientErrorCode"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
+    }
+
+    @Test
+    fun `thrown cancellation propagates unchanged without a result`() = runTest {
+        val cancellation = CancellationException("auth coroutine cancelled")
+        coEvery { Recognize.authenticate(any()) } throws cancellation
+        val collector = RecognizeAuthenticateCollector().apply { init(authInput()) }
+
+        val thrown = assertFailsWith<CancellationException> { collector.collect() }
+
+        assertSame(cancellation, thrown)
+        assertNull(collector.payload())
+        assertNull(collector.actionKey)
+    }
+
+    @Test
+    fun `Result cancellation propagates unchanged without a result`() = runTest {
+        val cancellation = CancellationException("auth result cancelled")
+        coEvery { Recognize.authenticate(any()) } returns Result.failure(cancellation)
+        val collector = RecognizeAuthenticateCollector().apply { init(authInput()) }
+
+        val thrown = assertFailsWith<CancellationException> { collector.collect() }
+
+        assertSame(cancellation, thrown)
+        assertNull(collector.payload())
+        assertNull(collector.actionKey)
     }
 
     // ── generateClientState mapping ──────────────────────────────────────────────

@@ -38,7 +38,7 @@ implementation("com.pingidentity.sdks:recognize:<version>")
 Configure a Journey or DaVinci flow in PingOne AIC that includes a **PingOne Recognize** node. The node produces either:
 
 - A `PingOneRecognizeCallback` (Journey) with `operationType = "ENROLL"` or `"AUTHENTICATE"`
-- A DaVinci connector response with the same `operationType` discriminator
+- A DaVinci connector response with `action = "ENROLL"` or `"AUTHENTICATE"`
 
 All SDK parameters (API key, host, transaction data, liveness settings, etc.) are supplied by the server as output fields — the SDK maps them to `BiomEnrollConfig` / `BiomAuthConfig` automatically.
 
@@ -168,11 +168,11 @@ When the authenticate callback receives a non-empty `clientState` and `validateU
 
 ## DaVinci Integration
 
-The module registers a `RecognizeCollector` factory automatically via `CollectorInitializer`. It reads the `operationType` field and returns either `RecognizeEnrollCollector` or `RecognizeAuthenticateCollector`, both of which implement `Collector<JsonObject>`.
+The module registers a `RecognizeCollector` factory automatically via `CollectorInitializer`. It accepts only the exact JSON-string actions `ENROLL` and `AUTHENTICATE`, returning the corresponding initialized collector. Missing, blank, non-string, case-mismatched, or unknown actions complete immediately with a human-readable `clientError` and `clientErrorCode = "1002"`; they do not fall back to enrollment or invoke Recognize.
 
-The collectors chain `Recognize.setup → Recognize.enroll / Recognize.authenticate` and populate `formData.{key}` with a flat JSON object on both success and failure paths, so the server always receives a response including `clientError` and `clientErrorCode`.
+The ceremony collectors chain `Recognize.setup → Recognize.enroll / Recognize.authenticate`. Before a result completes, `payload()` and `actionKey` are null. After a successful or reportable failed collection, they expose `eventType = "action"`, `actionKey = key`, and the flat JSON result in `formData.{key}` through DaVinci's existing submission conventions.
 
-DaVinci error mapping is partially implemented — `RecognizeException` failures are fully mapped (shared `code` in `clientErrorCode`, human `message` in `clientError`); non-Recognize exceptions populate `clientError` only (code is empty, pending full DaVinci error mapping).
+DaVinci failures retain the `RecognizeException` human message and numeric shared code in `clientError` and `clientErrorCode`. Arbitrary failures map to `SDK_ERROR` / `1000`, including `clientError = "UNKNOWN_ERROR"` when no message is available. Native Keyless cancellation (`30003`) remains a reportable `SDK_USER_CANCELLED` / `1005` result. Coroutine cancellation propagates without completing a payload or action key.
 
 ---
 
@@ -251,7 +251,7 @@ result.onFailure { error ->
 | Camera never opens | Missing foreground `Activity` or wrong thread | Ensure `enroll()`/`authenticate()` is called from the main thread with a visible activity |
 | Journey returns generic error after biometric success | Double submission | The callbacks submit inputs automatically — do **not** call `input()` manually |
 | Liveness check too strict / lenient | Server default not suitable | Adjust `livenessConfiguration` in the AIC node settings |
-| `"operationType" is required` | Journey/DaVinci node misconfigured | Check the PingOne Recognize node configuration in AIC |
+| `"operationType" (Journey) or "action" (DaVinci) is required` | Journey/DaVinci node misconfigured | Check the PingOne Recognize node configuration in AIC |
 | `RecognizeException.code` is always 1000 (`SDK_ERROR`) with an unexpected `sdkCode` | Keyless native code missing from the shared mapping | File an issue with the `sdkCode` value — until mapped, the fallback reports `SDK_ERROR` |
 
 ---

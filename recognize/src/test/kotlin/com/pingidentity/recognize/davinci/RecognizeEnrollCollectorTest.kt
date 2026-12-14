@@ -11,10 +11,12 @@ import com.pingidentity.recognize.Recognize
 import com.pingidentity.recognize.RecognizeException
 import io.keyless.sdk.errorshandling.EnrollmentSuccess
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -24,9 +26,11 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -113,10 +117,12 @@ class RecognizeEnrollCollectorTest {
     // ── Payload lifecycle ────────────────────────────────────────────────────────
 
     @Test
-    fun `payload returns null before collect`() {
-        val input = enrollInput()
-        val collector = RecognizeEnrollCollector().apply { init(input) }
+    fun `payload and actionKey return null before collect`() {
+        val collector = RecognizeEnrollCollector().apply { init(enrollInput()) }
+
         assertNull(collector.payload())
+        assertNull(collector.actionKey)
+        assertEquals("action", collector.eventType())
     }
 
     // ── Success path ─────────────────────────────────────────────────────────────
@@ -128,13 +134,19 @@ class RecognizeEnrollCollectorTest {
 
         val result = collector.collect()
 
-        assertTrue(result.isSuccess)
         val payload = assertNotNull(collector.payload())
+        assertSame(payload, result.getOrThrow())
+        assertEquals(
+            setOf("signedJwt", "clientState", "recognizeId", "clientError", "clientErrorCode"),
+            payload.keys,
+        )
         assertEquals("signed-jwt", payload["signedJwt"]?.jsonPrimitive?.content)
         assertEquals("client-state", payload["clientState"]?.jsonPrimitive?.content)
         assertEquals("keyless-id", payload["recognizeId"]?.jsonPrimitive?.content)
         assertEquals("", payload["clientError"]?.jsonPrimitive?.content)
         assertEquals("", payload["clientErrorCode"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
     }
 
     // ── Failure paths ────────────────────────────────────────────────────────────
@@ -177,6 +189,9 @@ class RecognizeEnrollCollectorTest {
         assertEquals("", payload["signedJwt"]?.jsonPrimitive?.content)
         assertEquals("", payload["clientState"]?.jsonPrimitive?.content)
         assertEquals("", payload["recognizeId"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
+        coVerify(exactly = 0) { Recognize.enroll(any()) }
     }
 
     @Test
@@ -201,6 +216,70 @@ class RecognizeEnrollCollectorTest {
         val payload = assertNotNull(collector.payload())
         assertEquals("user cancelled", payload["clientError"]?.jsonPrimitive?.content)
         assertEquals("1005", payload["clientErrorCode"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `thrown arbitrary failure maps to SDK_ERROR with readiness`() = runTest {
+        coEvery { Recognize.enroll(any()) } throws IllegalStateException()
+        val collector = RecognizeEnrollCollector().apply { init(enrollInput()) }
+
+        val result = collector.collect()
+
+        assertTrue(result.isFailure)
+        val error = assertIs<RecognizeException>(result.exceptionOrNull())
+        assertEquals(1000, error.code)
+        assertEquals("SDK_ERROR", error.name)
+        val payload = assertNotNull(collector.payload())
+        assertTrue(payload.isNotEmpty())
+        assertEquals("UNKNOWN_ERROR", payload["clientError"]?.jsonPrimitive?.content)
+        assertEquals("1000", payload["clientErrorCode"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
+    }
+
+    @Test
+    fun `Result failure with arbitrary failure maps to SDK_ERROR with human message`() = runTest {
+        coEvery { Recognize.enroll(any()) } returns Result.failure(
+            IllegalArgumentException("enroll exploded"),
+        )
+        val collector = RecognizeEnrollCollector().apply { init(enrollInput()) }
+
+        val result = collector.collect()
+
+        assertTrue(result.isFailure)
+        val error = assertIs<RecognizeException>(result.exceptionOrNull())
+        assertEquals(1000, error.code)
+        val payload = assertNotNull(collector.payload())
+        assertEquals("enroll exploded", payload["clientError"]?.jsonPrimitive?.content)
+        assertEquals("1000", payload["clientErrorCode"]?.jsonPrimitive?.content)
+        assertEquals("recognizeKey", collector.actionKey)
+        assertEquals("action", collector.eventType())
+    }
+
+    @Test
+    fun `thrown cancellation propagates unchanged without a result`() = runTest {
+        val cancellation = CancellationException("enroll coroutine cancelled")
+        coEvery { Recognize.enroll(any()) } throws cancellation
+        val collector = RecognizeEnrollCollector().apply { init(enrollInput()) }
+
+        val thrown = assertFailsWith<CancellationException> { collector.collect() }
+
+        assertSame(cancellation, thrown)
+        assertNull(collector.payload())
+        assertNull(collector.actionKey)
+    }
+
+    @Test
+    fun `Result cancellation propagates unchanged without a result`() = runTest {
+        val cancellation = CancellationException("enroll result cancelled")
+        coEvery { Recognize.enroll(any()) } returns Result.failure(cancellation)
+        val collector = RecognizeEnrollCollector().apply { init(enrollInput()) }
+
+        val thrown = assertFailsWith<CancellationException> { collector.collect() }
+
+        assertSame(cancellation, thrown)
+        assertNull(collector.payload())
+        assertNull(collector.actionKey)
     }
 
     // ── generateClientState mapping ──────────────────────────────────────────────

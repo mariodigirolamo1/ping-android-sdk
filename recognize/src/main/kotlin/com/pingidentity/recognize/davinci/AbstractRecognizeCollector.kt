@@ -7,10 +7,19 @@
 
 package com.pingidentity.recognize.davinci
 
+import com.pingidentity.davinci.plugin.ActionKeyProvider
 import com.pingidentity.davinci.plugin.Collector
+import com.pingidentity.davinci.plugin.Submittable
+import com.pingidentity.recognize.asRecognizeException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.coroutines.coroutineContext
 
 /**
  * Abstract base for DaVinci Recognize collectors.
@@ -25,7 +34,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * the success and failure paths before returning, so that [payload] is non-null even when the
  * SDK call fails (enabling the server to receive the `clientError` value).
  */
-abstract class AbstractRecognizeCollector : Collector<JsonObject> {
+abstract class AbstractRecognizeCollector : Collector<JsonObject>, Submittable, ActionKeyProvider {
 
     /** The form-field key; becomes the `formData` field name submitted to the server. */
     var key: String = ""
@@ -72,6 +81,10 @@ abstract class AbstractRecognizeCollector : Collector<JsonObject> {
      */
     protected var result: JsonObject? = null
 
+    /** Exposes the action key only once a reportable result has been completed. */
+    override val actionKey: String?
+        get() = if (result == null) null else key
+
     /**
      * Parses all common fields from the server JSON object.
      *
@@ -98,9 +111,33 @@ abstract class AbstractRecognizeCollector : Collector<JsonObject> {
 
     /**
      * Returns the JSON payload to be submitted to the server, or `null` if [collect] has not
-     * yet been called.
+     * yet produced a reportable result.
      */
     override fun payload(): JsonObject? = result
+
+    /** Recognize collectors resume DaVinci through its action event. */
+    override fun eventType(): String = "action"
+
+    /**
+     * Converts a thrown or [Result.failure]-carried error to the DaVinci error slots.
+     * Cooperative cancellation propagates unchanged without completing a result.
+     */
+    protected suspend fun completeFailure(
+        error: Throwable,
+        fields: JsonObjectBuilder.() -> Unit,
+    ): Result<JsonObject> {
+        if (error is CancellationException) throw error
+        coroutineContext.ensureActive()
+
+        val exception = error.asRecognizeException()
+        val payload = buildJsonObject {
+            fields()
+            put("clientError", exception.message)
+            put("clientErrorCode", exception.code.toString())
+        }
+        result = payload
+        return Result.failure(exception)
+    }
 
     /**
      * Runs the Recognize SDK operation for this collector (enroll or authenticate).
@@ -108,9 +145,6 @@ abstract class AbstractRecognizeCollector : Collector<JsonObject> {
      * Implementations must populate [result] on both success and failure paths before returning,
      * so that [payload] is non-null even when the SDK call fails — allowing the server to receive
      * the `clientError` value in the form data.
-     *
-     * Implementations should call `coroutineContext.ensureActive()` before wrapping a caught
-     * exception as `Result.failure` to preserve cooperative cancellation semantics.
      *
      * @return [Result.success] on SDK success, [Result.failure] on SDK or setup failure.
      */
