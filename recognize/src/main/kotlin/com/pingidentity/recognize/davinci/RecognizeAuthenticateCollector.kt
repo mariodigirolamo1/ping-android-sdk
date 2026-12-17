@@ -27,7 +27,7 @@ import kotlinx.serialization.json.put
  * Returned by [RecognizeCollector] when the server JSON contains `action = "AUTHENTICATE"`.
  * Chains [Recognize.setup] → [Recognize.authenticate] and populates [payload] with a flat
  * [JsonObject] on both success and failure so the server always receives a response in
- * `formData.{key}`.
+ * `formData.recognize`.
  *
  * | Field / mobileSDKOptions key                        | BiomAuthConfig property               |
  * |-----------------------------------------------------|---------------------------------------|
@@ -41,16 +41,15 @@ import kotlinx.serialization.json.put
  * | `mobileSDKOptions.cameraDelaySeconds`               | `cameraDelaySeconds`                  |
  * | `mobileSDKOptions.showSuccessFeedback`              | `showSuccessFeedback`                 |
  * | `mobileSDKOptions.presentationStyle`                | `presentationStyle`                   |
- * | `mobileSDKOptions.shouldRetriveAuthenticationFrame` | `shouldRetrieveAuthenticationFrame`   |
+ * | `mobileSDKOptions.shouldRetrieveAuthenticationFrame` | `shouldRetrieveAuthenticationFrame`  |
  *
  * Note: `showFailureFeedback`, `shouldRetrieveSecret`, and `shouldDeleteSecret` are not mapped —
- * `BiomAuthConfig` (SDK 5.8.4) handles them via typed `KeylessSecret` parameters instead.
+ * `BiomAuthConfig` handles them via typed `KeylessSecret` parameters instead.
  *
  * Note: `mobileSDKOptions` uses key `"presentationStyle"` for auth and `"presentation"` for enroll
  * — these are different keys.
  *
- * Note: `shouldRetriveAuthenticationFrame` preserves the server-side typo (missing `e` in
- * `Retrieve`) — this is the actual JSON key sent by the server.
+ * The legacy `shouldRetriveAuthenticationFrame` misspelling is intentionally ignored.
  *
  * @see AbstractRecognizeCollector
  * @see RecognizeCollector
@@ -124,8 +123,7 @@ class RecognizeAuthenticateCollector : AbstractRecognizeCollector() {
                     ?.let { runCatching { PresentationStyle.valueOf(it) }.getOrNull() }
                     ?: base.presentationStyle,
                 generatingClientState = storedGeneratingClientState,
-                // Server sends this key with a typo (missing 'e' in 'Retrieve')
-                shouldRetrieveAuthenticationFrame = opts["shouldRetriveAuthenticationFrame"]
+                shouldRetrieveAuthenticationFrame = opts["shouldRetrieveAuthenticationFrame"]
                     ?.jsonPrimitive?.contentOrNull?.toBoolean() ?: base.shouldRetrieveAuthenticationFrame,
                 savingSecret = base.savingSecret,
                 deletingSecret = base.deletingSecret,

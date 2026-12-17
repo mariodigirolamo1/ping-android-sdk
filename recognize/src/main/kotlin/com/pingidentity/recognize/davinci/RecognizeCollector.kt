@@ -47,6 +47,10 @@ class RecognizeCollector : AbstractRecognizeCollector() {
             else -> {
                 super.init(input)
                 result = buildJsonObject {
+                    put("signedJwt", "")
+                    put("clientState", "")
+                    put("recognizeId", "")
+                    put("devicePublicSigningKey", "")
                     put("clientError", invalidOperationException.message)
                     put("clientErrorCode", invalidOperationException.code.toString())
                 }

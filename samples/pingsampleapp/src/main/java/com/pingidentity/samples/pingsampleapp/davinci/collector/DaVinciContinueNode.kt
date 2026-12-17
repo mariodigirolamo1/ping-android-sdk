@@ -135,6 +135,7 @@ fun DaVinciContinueNode(
                 is ImageCollector -> Image(it)
                 is MetadataCollector -> Metadata(it, onNext)
                 is MobilePairingCollector -> MobilePairing(it, onNext)
+                else -> RecognizeCollector(it, onNext)
             }
             if (it is Submittable) {
                 hasAction = true

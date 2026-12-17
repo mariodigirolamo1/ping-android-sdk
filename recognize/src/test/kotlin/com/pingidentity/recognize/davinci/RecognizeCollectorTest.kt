@@ -26,6 +26,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Tests for strict action dispatch and invalid-operation reporting by [RecognizeCollector]. */
@@ -45,7 +46,7 @@ class RecognizeCollectorTest {
         action: JsonElement? = null,
         extraFields: JsonObjectBuilder.() -> Unit = {},
     ) = buildJsonObject {
-        put("key", "recognize")
+        put("key", "server-component-key")
         put("host", "https://recognize.example.com")
         put("apiKey", "api-key-123")
         action?.let { put("action", it) }
@@ -57,7 +58,7 @@ class RecognizeCollectorTest {
         val result = RecognizeCollector().init(input(JsonPrimitive("ENROLL")))
 
         assertIs<RecognizeEnrollCollector>(result)
-        assertEquals("recognize", result.key)
+        assertEquals("server-component-key", result.key)
         assertEquals("https://recognize.example.com", result.host)
         assertEquals("api-key-123", result.apiKey)
         confirmVerified(Recognize)
@@ -68,9 +69,37 @@ class RecognizeCollectorTest {
         val result = RecognizeCollector().init(input(JsonPrimitive("AUTHENTICATE")))
 
         assertIs<RecognizeAuthenticateCollector>(result)
-        assertEquals("recognize", result.key)
+        assertEquals("server-component-key", result.key)
         assertEquals("https://recognize.example.com", result.host)
         assertEquals("api-key-123", result.apiKey)
+        confirmVerified(Recognize)
+    }
+
+    @Test
+    fun `action takes precedence over ignored operationType`() {
+        val result = RecognizeCollector().init(
+            input(JsonPrimitive("AUTHENTICATE")) {
+                put("operationType", "ENROLL")
+            },
+        )
+
+        assertIs<RecognizeAuthenticateCollector>(result)
+        assertNull(result.payload())
+        assertNull(result.actionKey)
+        confirmVerified(Recognize)
+    }
+
+    @Test
+    fun `valid actions have no action envelope before a reportable result`() {
+        listOf(
+            RecognizeCollector().init(input(JsonPrimitive("ENROLL"))),
+            RecognizeCollector().init(input(JsonPrimitive("AUTHENTICATE"))),
+        ).forEach { initialized ->
+            val collector = assertIs<AbstractRecognizeCollector>(initialized)
+            assertNull(collector.payload())
+            assertNull(collector.actionKey)
+            assertEquals("action", collector.eventType())
+        }
         confirmVerified(Recognize)
     }
 
@@ -81,6 +110,7 @@ class RecognizeCollectorTest {
             "empty" to input(JsonPrimitive("")),
             "whitespace" to input(JsonPrimitive("   ")),
             "unknown" to input(JsonPrimitive("UNKNOWN")),
+            "SETUP" to input(JsonPrimitive("SETUP")),
             "case-mismatched" to input(JsonPrimitive("enroll")),
             "explicit null" to input(JsonNull),
             "number" to input(JsonPrimitive(42)),
@@ -97,13 +127,25 @@ class RecognizeCollectorTest {
 
             assertIs<RecognizeCollector>(collector, description)
             val payload = assertNotNull(collector.payload(), description)
-            assertTrue(payload.isNotEmpty(), description)
+            assertEquals(
+                setOf(
+                    "signedJwt", "clientState", "recognizeId", "devicePublicSigningKey",
+                    "clientError", "clientErrorCode",
+                ),
+                payload.keys,
+                description,
+            )
+            listOf("signedJwt", "clientState", "recognizeId", "devicePublicSigningKey")
+                .forEach { field ->
+                    assertEquals("", payload[field]?.jsonPrimitive?.content, "$description: $field")
+                }
             assertTrue(
                 payload["clientError"]?.jsonPrimitive?.content?.isNotBlank() == true,
                 description,
             )
             assertEquals("1002", payload["clientErrorCode"]?.jsonPrimitive?.content, description)
             assertEquals("recognize", collector.actionKey, description)
+            assertEquals("server-component-key", collector.id(), description)
             assertEquals("action", collector.eventType(), description)
 
             val result = collector.collect()

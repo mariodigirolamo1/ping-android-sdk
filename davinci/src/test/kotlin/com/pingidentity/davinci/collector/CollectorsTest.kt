@@ -259,6 +259,26 @@ class CollectorsTest {
     }
 
     @Test
+    fun `asJson should serialize generic ActionKeyProvider result only under recognize`() {
+        val payload = buildJsonObject {
+            put("signedJwt", JsonPrimitive("signed-jwt"))
+            put("clientState", JsonPrimitive("client-state"))
+        }
+        val collectors: Collectors = listOf(
+            TestActionKeyCollector("arbitraryComponentKey", payload, "recognize")
+        )
+
+        assertEquals("action", collectors.eventType())
+        val result = collectors.asJson()
+
+        assertEquals("recognize", result["actionKey"]?.jsonPrimitive?.content)
+        val formData = result["formData"]?.jsonObject
+        assertEquals(1, formData?.size)
+        assertEquals(payload, formData?.get("recognize")?.jsonObject)
+        assertNull(formData?.get("arbitraryComponentKey"))
+    }
+
+    @Test
     fun `asJson should add regular collector payload to formData`() {
         val payload = buildJsonObject { put("username", JsonPrimitive("john.doe")) }
         val collectors: Collectors = listOf(

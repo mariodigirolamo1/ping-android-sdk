@@ -36,7 +36,7 @@ import kotlin.coroutines.coroutineContext
  */
 abstract class AbstractRecognizeCollector : Collector<JsonObject>, Submittable, ActionKeyProvider {
 
-    /** The form-field key; becomes the `formData` field name submitted to the server. */
+    /** The component key supplied by DaVinci; retained as input metadata only. */
     var key: String = ""
         private set
 
@@ -81,9 +81,9 @@ abstract class AbstractRecognizeCollector : Collector<JsonObject>, Submittable, 
      */
     protected var result: JsonObject? = null
 
-    /** Exposes the action key only once a reportable result has been completed. */
+    /** Exposes the fixed protocol action key only once a reportable result has been completed. */
     override val actionKey: String?
-        get() = if (result == null) null else key
+        get() = if (result == null) null else "recognize"
 
     /**
      * Parses all common fields from the server JSON object.
@@ -104,8 +104,8 @@ abstract class AbstractRecognizeCollector : Collector<JsonObject>, Submittable, 
     }
 
     /**
-     * Returns the `key` field as the collector ID, which maps to the `formData` field name
-     * in the assembled DaVinci request.
+     * Returns DaVinci's component identity. Completed results are placed under [actionKey],
+     * rather than this component ID, in the serialized request.
      */
     override fun id(): String = key
 

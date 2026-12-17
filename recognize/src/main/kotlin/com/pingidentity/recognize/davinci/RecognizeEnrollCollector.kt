@@ -15,20 +15,23 @@ import io.keyless.sdk.configurations.SetupConfig
 import io.keyless.sdk.configurations.enroll.BiomEnrollConfig
 import io.keyless.sdk.configurations.enroll.PresentationStyle
 import io.keyless.sdk.core.actions.model.JwtSigningInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlin.coroutines.coroutineContext
 
 /**
  * DaVinci [com.pingidentity.davinci.plugin.Collector] for the Recognize **enrollment** operation.
  *
  * Returned by [RecognizeCollector] when the server JSON contains `action = "ENROLL"`.
  * Chains [Recognize.setup] → [Recognize.enroll] and populates [payload] with a flat [JsonObject]
- * on both success and failure so the server always receives a response in `formData.{key}`.
+ * on both success and failure so the server always receives a response in `formData.recognize`.
  *
- * | Field / mobileSDKOptions key                    | BiomEnrollConfig property             |
+ * | Field / mobileSDKOptions key                    | Native configuration property         |
  * |-------------------------------------------------|---------------------------------------|
  * | `transactionData`                               | `jwtSigningInfo.claimTransactionData` |
  * | `clientState`                                   | `clientState`                         |
@@ -44,7 +47,7 @@ import kotlinx.serialization.json.put
  * | `mobileSDKOptions.showFailureFeedback`          | `showFailureFeedback`                 |
  * | `mobileSDKOptions.showInstructionsScreen`       | `showInstructionsScreen`              |
  * | `mobileSDKOptions.presentation`                 | `presentationStyle`                   |
- * | `mobileSDKOptions.numberOfEnrollmentCircuits`   | not mapped (no SDK field in 5.8.4)    |
+ * | `mobileSDKOptions.numberOfEnrollmentCircuits`   | `SetupConfig.numberOfEnrollmentCircuits` |
  *
  * @see AbstractRecognizeCollector
  * @see RecognizeCollector
@@ -64,12 +67,14 @@ class RecognizeEnrollCollector : AbstractRecognizeCollector() {
      */
     override suspend fun collect(): Result<JsonObject> {
         return try {
+            val opts = mobileSDKOptions
             val setupConfig = SetupConfig(
                 apiKey = apiKey,
                 hosts = listOf(host),
+                numberOfEnrollmentCircuits = opts["numberOfEnrollmentCircuits"]
+                    ?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                    ?: SetupConfig.DEFAULT_ENROLLMENT_CIRCUIT_NUMBER,
             )
-
-            val opts = mobileSDKOptions
             val storedTransactionData = transactionData
             val storedAudience = audience
             val storedClientState = clientState
@@ -125,15 +130,31 @@ class RecognizeEnrollCollector : AbstractRecognizeCollector() {
 
             Recognize.setup(setupConfig)
                 .fold(
-                    onSuccess = { Recognize.enroll(biomEnrollConfig) },
-                    onFailure = { Result.failure(it) },
+                    onSuccess = {
+                        Recognize.enroll(biomEnrollConfig)
+                    },
+                    onFailure = {
+                        Result.failure(it)
+                    },
                 )
                 .fold(
                     onSuccess = { success ->
+                        val devicePublicSigningKey = try {
+                            Recognize.getDevicePublicSigningKey().getOrElse { error ->
+                                if (error is CancellationException) throw error
+                                ""
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        coroutineContext.ensureActive()
                         val payload = buildJsonObject {
-                            put("signedJwt", success.signedJwt ?: "")
+                            put("transactionJWT", success.signedJwt ?: "")
                             put("clientState", success.clientState ?: "")
                             put("recognizeId", success.keylessId)
+                            put("devicePublicSigningKey", devicePublicSigningKey)
                             put("clientError", "")
                             put("clientErrorCode", "")
                         }
@@ -145,6 +166,7 @@ class RecognizeEnrollCollector : AbstractRecognizeCollector() {
                             put("signedJwt", "")
                             put("clientState", "")
                             put("recognizeId", "")
+                            put("devicePublicSigningKey", "")
                         }
                     },
                 )
@@ -153,6 +175,7 @@ class RecognizeEnrollCollector : AbstractRecognizeCollector() {
                 put("signedJwt", "")
                 put("clientState", "")
                 put("recognizeId", "")
+                put("devicePublicSigningKey", "")
             }
         }
     }

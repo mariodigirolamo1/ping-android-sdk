@@ -170,7 +170,7 @@ When the authenticate callback receives a non-empty `clientState` and `validateU
 
 The module registers a `RecognizeCollector` factory automatically via `CollectorInitializer`. It accepts only the exact JSON-string actions `ENROLL` and `AUTHENTICATE`, returning the corresponding initialized collector. Missing, blank, non-string, case-mismatched, or unknown actions complete immediately with a human-readable `clientError` and `clientErrorCode = "1002"`; they do not fall back to enrollment or invoke Recognize.
 
-The ceremony collectors chain `Recognize.setup → Recognize.enroll / Recognize.authenticate`. Before a result completes, `payload()` and `actionKey` are null. After a successful or reportable failed collection, they expose `eventType = "action"`, `actionKey = key`, and the flat JSON result in `formData.{key}` through DaVinci's existing submission conventions.
+The ceremony collectors chain `Recognize.setup → Recognize.enroll / Recognize.authenticate`. Before a result completes, `payload()` and `actionKey` are null. After a successful or reportable failed collection, they expose `eventType = "action"`, the fixed `actionKey = "recognize"`, and the flat JSON result in `formData.recognize` through DaVinci's existing submission conventions, independently of the component's `key`.
 
 DaVinci failures retain the `RecognizeException` human message and numeric shared code in `clientError` and `clientErrorCode`. Arbitrary failures map to `SDK_ERROR` / `1000`, including `clientError = "UNKNOWN_ERROR"` when no message is available. Native Keyless cancellation (`30003`) remains a reportable `SDK_USER_CANCELLED` / `1005` result. Coroutine cancellation propagates without completing a payload or action key.
 
